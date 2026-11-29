@@ -21,6 +21,7 @@ import uuid
 from websockets.exceptions import InvalidStatus, WebSocketException
 from websockets.sync.client import connect
 
+import hrusage
 import podlink_settings
 from hrproto import USAGE_SERVICES
 
@@ -123,6 +124,10 @@ def quantity(value):
     return value
 
 
+# T3 names its providers by driver; the player names them by service.
+T3_SERVICES = {"claudeAgent": "claude", "antigravity": "gemini"}
+
+
 def map_usage(config, summary, now):
     rows = {r["svc"]: r for r in usage_rows(now=now)}
     providers = [checked(p, dict) for p in required(config, "providers", list)]
@@ -131,7 +136,7 @@ def map_usage(config, summary, now):
     selected = set()
     for provider in providers:
         driver = provider.get("driver")
-        service = "claude" if driver == "claudeAgent" else driver
+        service = T3_SERVICES.get(driver, driver)
         limits = provider.get("usageLimits")
         if service not in rows or service in selected or limits is None:
             continue
@@ -163,7 +168,7 @@ def map_usage(config, summary, now):
         incomplete_cost = set()
         for bucket in required(summary, "buckets", list):
             checked(bucket, dict)
-            service = bucket.get("provider")
+            service = T3_SERVICES.get(bucket.get("provider"), bucket.get("provider"))
             if service not in rows:
                 continue
             row = rows[service]
@@ -224,7 +229,26 @@ def read_usage(runtime, token):
                 break
     if replies.get("0") is None and replies.get("1") is None:
         return usage_rows("err", "T3 unavailable")
-    return map_usage(replies.get("0") or {"providers": []}, replies.get("1"), now.timestamp())
+    rows = map_usage(replies.get("0") or {"providers": []}, replies.get("1"), now.timestamp())
+    return gemini_limits(rows, now.timestamp())
+
+
+def gemini_limits(rows, now, home=None):
+    """T3 has no Antigravity quota. agy's own quota endpoint supplies it,
+    through the probe ledger that rate-limits every reader."""
+    row = next(r for r in rows if r["svc"] == "gemini")
+    if row["h5_pct"] is not None or row["wk_pct"] is not None:
+        return rows
+    home = Path.home() if home is None else home
+    try:
+        state = hrusage.shared_probe("gemini", home, now, hrusage.gemini_limits)
+    except OSError:
+        return rows
+    good = state.get("good")
+    limits = hrusage.usable_limits(good["limits"], good["at"], now) if good else {}
+    if limits:
+        row.update(limits, state="ok", note="", updated_at=good["at"])
+    return rows
 
 
 class Usage:

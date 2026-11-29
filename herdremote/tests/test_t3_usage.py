@@ -23,6 +23,11 @@ def token(*scopes):
     return payload + ".signature"
 
 
+@pytest.fixture(autouse=True)
+def no_gemini_probe(monkeypatch):
+    monkeypatch.setattr(hrt3.hrusage, "shared_probe", lambda *args: {})
+
+
 def exit_message(identity, value):
     return dict(_tag="Exit", requestId=identity, exit={"_tag": "Success", "value": value})
 
@@ -105,3 +110,33 @@ def test_usage_connection_failure_replaces_stale_player_and_desktop_fields(monke
         assert frame[-1] == ["N", "-", "-"]
     finally:
         usage.close()
+
+
+def test_antigravity_is_gemini_and_takes_quota_from_agy(monkeypatch, tmp_path):
+    now = 1795969000.0
+    config = {"providers": [dict(driver="antigravity", instanceId="antigravity",
+                                 usageLimits=None)]}
+    totals = dict(uncachedInputTokens=1, cachedInputTokens=2, cacheCreationTokens=3,
+                  outputTokens=4)
+    summary = {"buckets": [dict(provider="antigravity", totals=totals, costUsd=.5)]}
+    rows = {r["svc"]: r for r in hrt3.map_usage(config, summary, now)}
+    assert rows["gemini"]["state"] == "tok"
+    assert rows["gemini"]["tokens"] == 10 and rows["gemini"]["usd_milli"] == 500
+
+    good = dict(limits=dict(wk_pct=43, wk_reset=now + 3600, h5_pct=12, h5_reset=now + 60),
+                at=now - 5, note="C/G 0/0")
+    calls = []
+    monkeypatch.setattr(hrt3.hrusage, "shared_probe",
+                        lambda *args: calls.append(args) or dict(good=good))
+    gemini = {r["svc"]: r for r in hrt3.gemini_limits(list(rows.values()), now, tmp_path)}["gemini"]
+    assert calls[0][:3] == ("gemini", tmp_path, now)
+    assert (gemini["state"], gemini["wk_pct"], gemini["h5_pct"]) == ("ok", 43, 12)
+    assert gemini["tokens"] == 10
+
+
+def test_gemini_quota_probe_skipped_when_t3_has_limits(monkeypatch):
+    rows = hrt3.usage_rows()
+    gemini = next(r for r in rows if r["svc"] == "gemini")
+    gemini.update(state="ok", wk_pct=5)
+    monkeypatch.setattr(hrt3.hrusage, "shared_probe", Mock(side_effect=AssertionError))
+    assert hrt3.gemini_limits(rows, 0) is rows
