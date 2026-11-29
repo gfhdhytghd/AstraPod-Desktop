@@ -140,3 +140,15 @@ def test_gemini_quota_probe_skipped_when_t3_has_limits(monkeypatch):
     gemini.update(state="ok", wk_pct=5)
     monkeypatch.setattr(hrt3.hrusage, "shared_probe", Mock(side_effect=AssertionError))
     assert hrt3.gemini_limits(rows, 0) is rows
+
+
+def test_recent_t3_limit_checks_count_as_current():
+    now = 1795969000.0
+    def provider(driver, age):
+        return dict(driver=driver, instanceId=driver, usageLimits={
+            "checkedAt": hrt3.datetime.fromtimestamp(now - age, hrt3.timezone.utc).isoformat(),
+            "windows": [dict(kind="weekly", usedPercent=5)]})
+    config = {"providers": [provider("codex", 1250), provider("grok", 2 * hrt3.T3_LIMITS_CURRENT)]}
+    rows = {r["svc"]: r for r in hrt3.map_usage(config, None, now)}
+    assert rows["codex"]["updated_at"] == now
+    assert rows["grok"]["updated_at"] == now - 2 * hrt3.T3_LIMITS_CURRENT

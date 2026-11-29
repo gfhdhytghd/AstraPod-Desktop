@@ -30,6 +30,9 @@ TOKEN_FILE = "t3-session-token"
 LABEL = "AstraPod"
 AGENT_SCOPES = ("orchestration:read", "orchestration:operate")
 USAGE_SCOPE = "diagnostics:read"
+# T3 checks each provider's limits on its own schedule, minutes apart. A
+# check younger than this counts as current; an older one reports its age.
+T3_LIMITS_CURRENT = 30 * 60
 PREFIX = "orchestration."
 LIVE = {"queued", "preparing", "starting", "running", "waiting"}
 STATUSES = LIVE | {"idle", "completed", "interrupted", "failed", "cancelled", "rolled_back"}
@@ -160,7 +163,9 @@ def map_usage(config, summary, now):
                 row["state"] = "ok"
         if row["state"] == "ok":
             selected.add(service)
-            row["updated_at"] = epoch(limits.get("checkedAt")) or now
+            checked_at = epoch(limits.get("checkedAt"))
+            if checked_at is not None and now - checked_at > T3_LIMITS_CURRENT:
+                row["updated_at"] = checked_at
 
     if summary is not None:
         costs = {}
