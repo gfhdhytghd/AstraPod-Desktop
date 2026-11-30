@@ -10,6 +10,28 @@ with a stock iTunes library and an existing playlist. Disconnect other
 iPods before starting. A dual-boot volume can keep its PodBox and Apple
 files. Boot Apple firmware for these checks.
 
+## Import photos and videos
+
+With the iPod in stock firmware, open **直接导入** and add individual files
+or a folder. Photos use their immediate parent folder as the album name.
+Photo import uses ImageMagick 7 (`magick`). For HEIC and HEIF, ImageMagick
+must include its HEIC decoder. Albums and screen-sized copies are stored in
+`/Photos/Photo Database` and `/Photos/Thumbs`. The Classic thumbnail IDs are
+1066 (64 × 64 RGB565), 1024 (320 × 240 RGB565), and 1067 (720 × 480 I420).
+
+Import video into Movies, TV Shows, or Music Videos using the category
+picker. Automatic mode reads the container's media type and show tags.
+The import remuxes compatible video or converts it to H.264 Baseline Level
+3.0 with AAC-LC. Conversion tries FFmpeg's NVIDIA encoder before libx264.
+Compatible files and converted files both use `.m4v` under
+`iPod_Control/Music/Fxx`. Embedded cover art takes priority. When the file
+has no cover, import uses a frame from the prepared video.
+
+The stock transaction publishes the video files, photo database and
+thumbnails together with the library changes. The **跳过 iPod 上已有的歌曲**
+switch applies to audio tracks. A second import of the same photo or video
+creates another entry.
+
 ## Desktop app
 
 1. Connect the stock iPod with its FAT volume unmounted. On the device page,
@@ -39,6 +61,30 @@ files. Boot Apple firmware for these checks.
    check one removal and zero additions. Confirm removal and wait for safe
    ejection. Verify that the iPod still plays the original and locally
    imported tracks.
+
+## Sync AstraPod playlists
+
+Stock sync also mirrors the AstraPod playlist catalogue. Its default directory
+is `/Playlists`. The `playlist catalog directory` setting in
+`/.rockbox/config.cfg` can select another directory. Stock sync reads saved
+UTF-8 `.m3u8` files in the catalogue and its subdirectories. AstraPod's live
+On-The-Go queue stays in `/.rockbox/on-the-go.m3u8`. Saved On-The-Go lists
+appear as **New Playlist N**.
+
+On the Jellyfin sync page, preview and apply even when there are zero track
+changes. Unmatched entries appear in the preview and in the status tooltip
+after apply. Check **Music > Playlists** in Apple firmware. The list contains
+the matched tracks in source order, including repeated tracks. Stock sync
+matches paths against the stock library. An entry for a track absent from
+that library is skipped. A playlist with no matching entries is empty.
+
+On a second preview, the playlist change count is zero unless the sources
+or matching tracks changed. Edit a saved list, apply, and check its new
+contents. Delete its `.m3u8`, apply again, and check that its stock copy is
+gone. Existing stock playlists with the same name keep their contents.
+The writer gives the imported playlist a free display name. It stores the
+imported playlist's ID and name in `iPod_Control/iTunes/.astrapod-playlists.json`
+and publishes the index with the database in the same transaction.
 
 ## Direct transport
 

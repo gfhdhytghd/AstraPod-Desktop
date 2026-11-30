@@ -85,6 +85,10 @@ class DatabaseTrack:
     size_bytes: int = 0
     media_type: int = 1
     has_artwork: bool = False
+    show: str = ""
+    episode: str = ""
+    season: int = 0
+    episode_number: int = 0
 
 
 @dataclass(frozen=True)
@@ -163,6 +167,7 @@ class _Track(Structure):
         ("unk179", c_uint8), ("unk180", c_uint32), ("pregap", c_uint32),
         ("samplecount", c_uint64), ("unk196", c_uint32), ("postgap", c_uint32),
         ("unk204", c_uint32), ("mediatype", c_uint32),
+        ("season_nr", c_uint32), ("episode_nr", c_uint32),
     ]
 
 
@@ -183,12 +188,17 @@ def _library() -> CDLL:
             ("g_strdup", c_void_p, c_char_p),
             ("g_error_free", None, _ErrorPointer),
             ("g_list_delete_link", _List, _List, _List),
+            ("g_list_free", None, _List),
             ("itdb_parse", _DbPointer, c_char_p, _ErrorOut),
             ("itdb_free", None, _DbPointer),
             ("itdb_write", c_int, _DbPointer, _ErrorOut),
             ("itdb_device_supports_artwork", c_int, c_void_p),
             ("itdb_playlist_mpl", _PlaylistPointer, _DbPointer),
             ("itdb_playlist_is_mpl", c_int, _PlaylistPointer),
+            ("itdb_playlist_is_podcasts", c_int, _PlaylistPointer),
+            ("itdb_playlist_new", _PlaylistPointer, c_char_p, c_int),
+            ("itdb_playlist_add", None, _DbPointer, _PlaylistPointer, c_int),
+            ("itdb_playlist_remove", None, _PlaylistPointer),
             ("itdb_playlist_add_track", None, _PlaylistPointer, _TrackPointer, c_int32),
             ("itdb_track_new", _TrackPointer),
             ("itdb_track_free", None, _TrackPointer),
@@ -288,13 +298,13 @@ def _text(value: int | bytes | None) -> str:
 _TRACK_STRINGS = {
     "ipod_path": "path", "title": "title", "album": "album", "artist": "artist",
     "genre": "genre", "comment": "comment", "composer": "composer", "grouping": "grouping",
-    "albumartist": "album_artist",
+    "albumartist": "album_artist", "tvshow": "show", "tvepisode": "episode",
 }
 _TRACK_NUMBERS = {
     "size": "size_bytes", "tracklen": "length_ms", "cd_nr": "disc", "track_nr": "track",
     "bitrate": "bitrate_kbps", "year": "year", "time_modified": "mtime",
     "time_played": "last_played", "rating": "rating", "playcount": "play_count",
-    "mediatype": "media_type",
+    "mediatype": "media_type", "season_nr": "season", "episode_nr": "episode_number",
 }
 
 
@@ -530,14 +540,52 @@ class StockDatabase:
             ))
         return tuple(playlists)
 
+    def update_playlists(
+        self, updates: Iterable[tuple[int | None, str, Iterable[int]]], removals: Iterable[int],
+    ) -> tuple[int, ...]:
+        """Update static playlists by ID and return their IDs in input order."""
+        library = _library()
+        database = self._get_pointer()
+        playlists = {pointer.contents.id: pointer for pointer in self._native_playlists()}
+        tracks = {track.contents.dbid or track.contents.id: track
+                  for track in self._native_tracks()}
+
+        def existing(playlist_id):
+            playlist = playlists[playlist_id]
+            if (playlist.contents.is_spl or library.itdb_playlist_is_mpl(playlist)
+                    or library.itdb_playlist_is_podcasts(playlist)):
+                raise StockDatabaseError("Cannot replace a special stock iPod playlist.")
+            return playlist
+
+        for playlist_id in removals:
+            library.itdb_playlist_remove(existing(playlist_id))
+
+        ids = []
+        for playlist_id, name, members in updates:
+            if playlist_id is None:
+                playlist = library.itdb_playlist_new(name.encode("utf-8"), False)
+                library.itdb_playlist_add(database, playlist, -1)
+            else:
+                playlist = existing(playlist_id)
+                library.g_list_free(playlist.contents.members)
+                playlist.contents.members = _List()
+                playlist.contents.num = 0
+            for track_id in reversed(tuple(members)):
+                library.itdb_playlist_add_track(playlist, tracks[track_id], 0)
+            ids.append(playlist.contents.id)
+        return tuple(ids)
+
     def add_track(
         self, row: DatabaseTrack, *, filetype: str, sample_rate: int, artwork: Path | None = None,
     ) -> int:
         if not _SUPPORTED_TRACK_PATH.fullmatch(row.path):
             raise StockDatabaseError("A new track must use an Apple Music/Fxx path.")
         extension = Path(row.path).suffix.lower()
-        if extension not in (".mp3", ".m4a", ".wav"):
+        if extension not in (".mp3", ".m4a", ".wav", ".m4v"):
             raise StockDatabaseError(f"Unsupported stock iPod file extension: {extension}")
+        video = extension == ".m4v"
+        if video != (row.media_type in (2, 32, 64)):
+            raise StockDatabaseError("Video metadata and file extension must agree.")
         if not 0 < sample_rate <= 48000 or not 0 < row.size_bytes <= 0xFFFFFFFF:
             raise StockDatabaseError("Invalid sample rate or file size for a stock track.")
         if not 0 < row.length_ms <= 0x7FFFFFFF:
@@ -569,6 +617,9 @@ class StockDatabase:
             track.time_added = int(time.time())
             track.transferred = 1
             track.type2 = int(extension == ".mp3")
+            track.movie_flag = int(video)
+            track.skip_when_shuffling = int(video)
+            track.remember_playback_position = int(video)
             track.filetype_marker = int.from_bytes(
                 extension[1:].upper().ljust(4).encode("ascii"), "big"
             )
