@@ -83,6 +83,15 @@ class ClockTests(unittest.TestCase):
             self.assertTrue(clock.poll(sent.append, 704, 13604, 3600))  # suspend
         self.assertEqual(len(sent), 6)
 
+    def test_logs_the_record_after_sending(self):
+        clock = herdremote.ClockSync()
+        sent = []
+        with mock.patch.dict("os.environ", {"TZ": "America/New_York"}), \
+             self.assertLogs(herdremote.log, "INFO") as logs:
+            self.assertTrue(clock.poll(sent.append, 100, 1796012390))
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(logs.output, [f"INFO:herdremote:clock sync sent {sent[0]!r}"])
+
     def test_exact_jump_threshold_and_gradual_slew(self):
         clock = herdremote.ClockSync()
         with mock.patch.object(herdremote.hrproto, 'clock', return_value=b'TS'):

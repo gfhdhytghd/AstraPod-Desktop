@@ -180,7 +180,9 @@ class ClockSync:
                 abs(anchor - self.anchor) <= CLOCK_JUMP_SECONDS and
                 offset == self.offset and zone == self.zone):
             return False
-        send(hrproto.clock(local, zone) if zone else hrproto.clock(local))
+        record = hrproto.clock(local, zone)
+        send(record)
+        log.info("clock sync sent %r", record)
         self.anchor, self.offset, self.zone = anchor, offset, zone
         self.next_sync = mono + CLOCK_SYNC_SECONDS
         return True
