@@ -18,6 +18,8 @@ import usb.core
 
 COMMANDS = {"reboot": 1, "play": 2, "seek": 3, "stop": 4, "open-bench": 5}
 REQUEST, INDEX = 0x5D, 0x4951
+HOLD_INDEX = 0x4956
+HOLD_FIELDS = ("virtual_hold", "hold", "backlight", "lcd")
 PLAYBACK_INDEX = 0x4954
 PLAYBACK_COMMANDS = {"play": 1, "seek": 2, "next": 3, "prev": 4, "open-lyrics": 5, "probe-video": 6}
 PLAYBACK_STATUS = struct.Struct("<IIIi6Ii24s260s")
@@ -131,6 +133,27 @@ def read_control(player, value, length):
 def write_control(player, value, data=b""):
     if ep0_transfer(player, 0x40, REQUEST, value, INDEX, data) != len(data):
         raise RuntimeError(f"Short PodLink Shell write for value {value:#x}")
+
+
+def execute_hold(serial, argument, json_output):
+    if argument not in ("on", "off", "get"):
+        raise ValueError("hold requires on, off or get")
+    player = find_player(serial)
+    if argument != "get":
+        transferred = ep0_transfer(player, 0x40, REQUEST,
+                                   int(argument == "on"), HOLD_INDEX, b"")
+        if transferred != 0:
+            raise RuntimeError("Unexpected PodLink Shell Hold write length")
+    data = bytes(ep0_transfer(player, 0xC0, REQUEST, 0, HOLD_INDEX, 1))
+    if len(data) != 1:
+        raise RuntimeError("Short PodLink Shell Hold response")
+    fields = {name: bool(data[0] & (1 << bit))
+              for bit, name in enumerate(HOLD_FIELDS)}
+    if argument != "get" and fields["virtual_hold"] != (argument == "on"):
+        raise RuntimeError("Virtual Hold did not retain the requested state")
+    print(json.dumps(fields) if json_output else
+          " ".join(f"{name}={'on' if enabled else 'off'}"
+                   for name, enabled in fields.items()))
 
 
 def playback_status(player):
@@ -626,8 +649,11 @@ def execute(serial, action, argument=None, *, value=None, yes=False, json_output
         record_fetch(serial, argument, value)
         print(f"log-fetch: {argument} -> {value}")
         return
-    if value is not None or yes or (json_output and action != "playback-status"):
+    if value is not None or yes or (json_output and action not in ("playback-status", "hold")):
         raise ValueError("Unexpected argument, --yes or --json")
+    if action == "hold":
+        execute_hold(serial, argument, json_output)
+        return
     if action in LCD_COMMANDS:
         execute_lcd(serial, action, argument)
         return
@@ -758,20 +784,20 @@ def execute(serial, action, argument=None, *, value=None, yes=False, json_output
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--serial", required=True, help="USB serial number of the iPod")
-    actions = ("status", "debug-list", "debug", *COMMANDS,
+    actions = ("status", "debug-list", "debug", "hold", *COMMANDS,
                "next", "prev", "open-lyrics", "probe-video", "playback-status", "log-fetch",
                "record-info", "record-start", "record-stop", "record-fetch",
                "plugin-launch", "plugin-status", "plugin-exit", "screenshot",
                *SETTINGS_REQUESTS, *LCD_COMMANDS, "ui-perf")
     parser.add_argument("command", nargs="?", choices=actions)
     parser.add_argument("name", nargs="?",
-                        help="Debug label, Settings selector, plugin name, path, seek position or LCD option")
+                        help="Debug label, Settings selector, plugin name, path, seek position, Hold or LCD option")
     parser.add_argument("value", nargs="?", help="settings-set value or log-fetch output path")
     parser.add_argument("--start-ms", type=int, help="Starting position for play with a path")
     parser.add_argument("--format", choices=("wav",), default="wav",
                         help="record-start format (default: wav)")
     parser.add_argument("--yes", action="store_true", help="Confirm a Settings action")
-    parser.add_argument("--json", action="store_true", help="Print Settings or playback status as JSON")
+    parser.add_argument("--json", action="store_true", help="Print Settings, Hold or playback status as JSON")
     args = parser.parse_intermixed_args()
     failures = (RuntimeError, OSError, ValueError, struct.error)
 
@@ -797,7 +823,7 @@ def main():
                 print("Unknown command")
                 continue
             if words[0] in SETTINGS_REQUESTS or words[0] in PLAYBACK_COMMANDS or words[0] in (
-                "playback-status", "log-fetch", *LCD_COMMANDS, "ui-perf"
+                "playback-status", "hold", "log-fetch", *LCD_COMMANDS, "ui-perf"
             ):
                 try:
                     execute_args(parser.parse_intermixed_args(["--serial", args.serial, *words]))
